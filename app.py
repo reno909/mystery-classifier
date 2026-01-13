@@ -5,13 +5,17 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.svm import SVC
 import matplotlib.pyplot as plt
 
-# --- Macでの日本語表示設定 ---
-plt.rcParams['font.family'] = 'Hiragino Sans'
+# --- フォント設定：クラウド(japanize_matplotlib)とMac(Hiragino)の両方に対応 ---
+try:
+    import japanize_matplotlib
+except ImportError:
+    # ローカルのMac環境（Python 3.14等）でライブラリが動かない場合のフォールバック
+    plt.rcParams['font.family'] = 'Hiragino Sans'
 
 # --- ページ設定 ---
 st.set_page_config(page_title="ミステリー・トリック分類器", layout="centered")
 
-# --- 1. データの読み込みと学習 ---
+# --- 1. データの読み込みと学習（キャッシュして高速化） ---
 @st.cache_resource
 def load_and_train():
     # データ読み込み（ mystery_dataset.csv が同じフォルダにある前提）
@@ -21,14 +25,17 @@ def load_and_train():
     t = Tokenizer()
     def tokenize(text):
         tokens = t.tokenize(str(text))
+        # 名詞、動詞、形容詞の原型を抽出
         return " ".join([token.base_form for token in tokens if token.part_of_speech.split(',')[0] in ['名詞', '動詞', '形容詞']])
     
     df['tokenized_text'] = df['Trick_Summary'].apply(tokenize)
     
+    # TF-IDF ベクトル化
     vectorizer = TfidfVectorizer()
     X = vectorizer.fit_transform(df['tokenized_text'])
     y = df['Label']
     
+    # モデル学習（線形SVM）
     model = SVC(kernel='linear', probability=True)
     model.fit(X, y)
     return model, vectorizer, t, tokenize
@@ -39,42 +46,43 @@ model, vectorizer, t, tokenize = load_and_train()
 if "user_text" not in st.session_state:
     st.session_state.user_text = ""
 
-# 入力欄を空にする関数
 def clear_text():
     st.session_state.user_text = ""
 
-# --- 3. ユーザー入力エリア ---
+# --- 3. ユーザーインターフェース ---
 st.title("🕵️‍♂️ ミステリー・トリック分類器")
+st.write("「一人二役」の犯行トリックをAIが判定します。")
 st.sidebar.info("卒業論文用プロトタイプ: 江戸川乱歩『類別トリック集成』に基づく分類")
 
 st.subheader("あらすじ（サマリー）を入力")
 
-# key="user_text" でセッション状態と紐付けます
-user_input = st.text_area("あらすじを詳しく入力してください：", 
-                          value=st.session_state.user_text,
-                          key="user_text",
-                          placeholder="例：犯人は被害者の親友になりすまし、変装して現場を立ち去った...", 
-                          height=150)
+# 入力エリア：valueとkeyを指定してセッション管理
+user_input = st.text_area(
+    "あらすじを詳しく入力してください：", 
+    value=st.session_state.user_text,
+    key="user_text_area",
+    placeholder="例：犯人は被害者の親友になりすまし、変装して現場を立ち去った...", 
+    height=150
+)
 
-# ボタンを横並びにする
+# 前回の入力内容をセッションに同期
+st.session_state.user_text = user_input
+
+# ボタン配置
 col1, col2 = st.columns([1, 1])
-
 with col1:
     predict_btn = st.button("AI判定を開始", type="primary", use_container_width=True)
-
 with col2:
-    # クリック時に clear_text 関数を呼び出す
     clear_btn = st.button("入力欄をクリア", on_click=clear_text, use_container_width=True)
 
-# --- 4. 判定ロジック ---
+# --- 4. 判定処理と結果表示 ---
 if predict_btn:
-    if user_input:
+    if st.session_state.user_text:
         # 判定実行
-        tokenized_input = tokenize(user_input)
+        tokenized_input = tokenize(st.session_state.user_text)
         vec_input = vectorizer.transform([tokenized_input])
         prob = model.predict_proba(vec_input)[0][1]
         
-        # 結果表示
         st.divider()
         st.subheader("判定結果")
         
@@ -83,7 +91,7 @@ if predict_btn:
         else:
             st.success(f"判定： **他のトリックの可能性が高い**（一人二役である確率: {prob*100:.1f}%）")
         
-        # --- 5. 判定の根拠（可視化） ---
+        # --- 5. 重要単語の可視化 ---
         st.write("#### 💡 AIが注目した単語")
         feature_names = vectorizer.get_feature_names_out()
         coefs = model.coef_.toarray()[0]
@@ -93,9 +101,10 @@ if predict_btn:
         fig, ax = plt.subplots(figsize=(10, 6))
         ax.barh(top_words['単語'], top_words['重要度'], color='skyblue')
         ax.invert_yaxis()
-        ax.set_title('一人二役判定に寄与した単語ランキング')
-        st.pyplot(fig)
+        ax.set_title('「一人二役」判定に寄与した単語ランキング')
+        ax.set_xlabel('重要度（プラスであるほど一人二役らしい）')
         
+        st.pyplot(fig)
         st.caption("※グラフの数値が高いほど、AIが『一人二役』だと判断する強い材料になっています。")
     else:
         st.warning("あらすじを入力してください。")
